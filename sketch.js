@@ -10,6 +10,8 @@ const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyNzUy-BABGFJA3ULVx4
 const QUESTION_COUNT = 12; // 每次測驗題數（題庫較多時隨機抽題）
 const SCORE_EACH = 10; // 每題分數
 const TIME_LIMIT = 20; // 每題秒數
+const LONG_OPTION_CHARS = 8; // 選項超過幾個字算「長選項」
+const LONG_OPTION_EXTRA = 10; // 有長選項的題目，多給幾秒
 const SCHOOL_NAME = '台南第二高級中學'; // 校門口招牌文字
 const FONT_SCALE = 2; // 字體倍率：1＝原始大小，數字越大字越大（放不下時自動縮）
 // ===============================================
@@ -265,7 +267,7 @@ function draw() {
 // ---------------- 開始畫面 ----------------
 function startRules() {
   const n = bank ? Math.min(QUESTION_COUNT, bank.length) : QUESTION_COUNT;
-  return [`共 ${n} 題，每題 ${SCORE_EACH} 分`, `每題限時 ${TIME_LIMIT} 秒`, '雷射切下正確答案！'];
+  return [`共 ${n} 題，每題 ${SCORE_EACH} 分`, `每題限時 ${TIME_LIMIT} 秒（選項較長加 ${LONG_OPTION_EXTRA} 秒）`, '雷射切下正確答案！'];
 }
 
 function computeStart(b) {
@@ -395,12 +397,15 @@ function startGame() {
   enableGyro();
 
   const picked = shuffle(bank).slice(0, Math.min(QUESTION_COUNT, bank.length));
-  quiz = picked.map((q) => ({
-    q: String(q.q),
-    exp: String(q.exp || ''),
-    correctText: String(q.a),
-    options: shuffle([{ text: String(q.a), isCorrect: true }, ...q.w.slice(0, 3).map((t) => ({ text: String(t), isCorrect: false }))]),
-  }));
+  quiz = picked.map((q) => {
+    const options = shuffle([
+      { text: String(q.a), isCorrect: true },
+      ...q.w.slice(0, 3).map((t) => ({ text: String(t), isCorrect: false })),
+    ]);
+    const longest = Math.max(...options.map((o) => Array.from(o.text.replace(/\s/g, '')).length));
+    const extra = longest > LONG_OPTION_CHARS ? LONG_OPTION_EXTRA : 0;
+    return { q: String(q.q), exp: String(q.exp || ''), correctText: String(q.a), options, extra, limit: TIME_LIMIT + extra };
+  });
   qi = 0;
   score = 0;
   correctCount = 0;
@@ -1277,16 +1282,17 @@ function buildWorld() {
     }
   }
   decal(2600, 340, 3350, '-x', 380, 78, plateArt('藝能大樓', '#7c2d12', '#fff7e0', '#d4a373'));
-// 穿堂屋頂下的吊牌
-for (const [hx, label] of [
-  [1500, '藝能大樓'],
-  [2420, '藝能大樓'],
-]) {
-  cube(hx - 3, 265, 3270, hx + 3, 300, 3276, '#475569');
-  cube(hx - 3, 265, 3424, hx + 3, 300, 3430, '#475569');
-  cube(hx, 200, 3250, hx + 6, 270, 3450, '#d4a373');
-  decal(hx, 235, 3350, '-x', 190, 60, plateArt(label, '#7c2d12', '#fff7e0', '#d4a373'), -10);
-}
+  // 穿堂屋頂下的吊牌（屋頂會擋住大樓上方的招牌，所以在穿堂裡再掛兩塊）
+  for (const [hx, label] of [
+    [1500, '藝能大樓'],
+    [2420, '藝能大樓'],
+  ]) {
+    cube(hx - 3, 265, 3270, hx + 3, 300, 3276, '#475569');
+    cube(hx - 3, 265, 3424, hx + 3, 300, 3430, '#475569');
+    cube(hx, 200, 3250, hx + 6, 270, 3450, '#d4a373');
+    decal(hx, 235, 3350, '-x', 190, 60, plateArt(label, '#7c2d12', '#fff7e0', '#d4a373'), -10);
+  }
+
   // ======== 室內：教學大樓大廳 ========
   ZONE = 'in';
   floorGrid(-800, 800, 0, 3000, 3800, '#ddd7c9', '#cbc3b2', 200, 200);
@@ -2184,17 +2190,22 @@ function loadQuestion() {
   qStart = millis();
 }
 
+// 本題的作答時間（選項文字較長時自動延長）
+function qLimit() {
+  return quiz[qi] && quiz[qi].limit ? quiz[qi].limit : TIME_LIMIT;
+}
+
 function timeLeft() {
   if (state === 'walk' || state === 'finale') {
-    return TIME_LIMIT;
+    return qLimit();
   }
   if (state === 'play') {
-    return Math.max(0, TIME_LIMIT - (millis() - qStart) / 1000);
+    return Math.max(0, qLimit() - (millis() - qStart) / 1000);
   }
   if (state === 'cutting') {
     return cutting.left;
   }
-  return fb ? fb.left : TIME_LIMIT;
+  return fb ? fb.left : qLimit();
 }
 
 function updateGame() {
@@ -2695,7 +2706,7 @@ function drawHUD() {
   fill(15, 23, 42, 235);
   rect(0, 0, width, h);
   const left = timeLeft();
-  const ratio = left / TIME_LIMIT;
+  const ratio = left / qLimit();
   const c =
     ratio > 0.5
       ? lerpColor(color('#facc15'), color('#22c55e'), (ratio - 0.5) * 2)
@@ -2709,7 +2720,8 @@ function drawHUD() {
   text(`第${qi + 1}/${quiz.length}題`, 10, h / 2 - 2);
   fill(c);
   textAlign(CENTER, CENTER);
-  text(state === 'walk' ? '前進中' : state === 'finale' ? '完成！' : `${Math.ceil(left)}秒`, width / 2, h / 2 - 2);
+  const ext = quiz[qi] && quiz[qi].extra ? `(+${quiz[qi].extra})` : '';
+  text(state === 'walk' ? '前進中' : state === 'finale' ? '完成！' : `${Math.ceil(left)}秒${ext}`, width / 2, h / 2 - 2);
   fill('#fde047');
   textAlign(RIGHT, CENTER);
   text(`${score}分`, width - 10, h / 2 - 2);
