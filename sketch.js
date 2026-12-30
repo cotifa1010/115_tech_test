@@ -6,7 +6,7 @@
    ========================================================= */
 
 // ================== 老師設定區 ==================
-const SCRIPT_URL = 'https://cotifa1010.github.io/115_tech_test/'; // 貼上 Apps Script「網頁應用程式」網址（/exec 結尾）；留空＝只用內建題庫、不上傳
+const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyNzUy-BABGFJA3ULVx4PSGNviFpreyhuqQRZhZ1iSuDj271kiSZgNjHO0_nEWhDSOjGQ/exec'; // 貼上 Apps Script「網頁應用程式」網址（/exec 結尾）；留空＝只用內建題庫、不上傳
 const QUESTION_COUNT = 12; // 每次測驗題數（題庫較多時隨機抽題）
 const SCORE_EACH = 10; // 每題分數
 const TIME_LIMIT = 20; // 每題秒數
