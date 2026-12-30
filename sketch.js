@@ -6,13 +6,13 @@
    ========================================================= */
 
 // ================== 老師設定區 ==================
-const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyNzUy-BABGFJA3ULVx4PSGNviFpreyhuqQRZhZ1iSuDj271kiSZgNjHO0_nEWhDSOjGQ/exec'; // 貼上 Apps Script「網頁應用程式」網址（/exec 結尾）；留空＝只用內建題庫、不上傳
+const SCRIPT_URL = 'https://cotifa1010.github.io/115_tech_test/'; // 貼上 Apps Script「網頁應用程式」網址（/exec 結尾）；留空＝只用內建題庫、不上傳
 const QUESTION_COUNT = 12; // 每次測驗題數（題庫較多時隨機抽題）
 const SCORE_EACH = 10; // 每題分數
 const TIME_LIMIT = 20; // 每題秒數
 const LONG_OPTION_CHARS = 8; // 選項超過幾個字算「長選項」
 const LONG_OPTION_EXTRA = 10; // 有長選項的題目，多給幾秒
-const SCHOOL_NAME = '台南第二高級中學'; // 校門口招牌文字
+const SCHOOL_NAME = '國立台南二中高級中學'; // 校門口招牌文字
 const FONT_SCALE = 2; // 字體倍率：1＝原始大小，數字越大字越大（放不下時自動縮）
 // ===============================================
 
@@ -114,6 +114,8 @@ let startTime = 0,
   attemptId = '';
 let upload = ''; // none | sending | ok | maybe | fail
 let history = null;
+let token = '', // 開放碼驗證通過後拿到的作答憑證（交成績時要用）
+  starting = false;
 let uploadToken = '',
   bankFailed = false; // 上傳成功後：{ count: 第幾次練習, best: 最高分 }
 let lastPress = 0,
@@ -145,6 +147,9 @@ function setup() {
   buildWorld(); // 不可填多個字型名稱，否則 p5 會讓字級設定失效
 
   const ph = ['班級（例：101）', '座號（例：5）', '姓名'];
+  if (SCRIPT_URL) {
+    ph.push('開放碼（老師公布）');
+  }
   inputs = ph.map((p, i) => {
     const el = createInput('');
     el.attribute('placeholder', p);
@@ -209,40 +214,15 @@ function fetchJSON(url, opt, ms) {
 }
 
 // 題庫載入：先隨機等待以錯開全班同時連線，失敗自動重試；不再改用內建題庫
-async function loadBank() {
+function loadBank() {
   if (!SCRIPT_URL) {
     bank = LOCAL_BANK;
     bankSource = `內建題庫（${bank.length} 題）`;
-    bankReady = true;
-    return;
+  } else {
+    bankSource = '雲端題庫・輸入開放碼後開始';
   }
-  bankReady = false;
+  bankReady = true;
   bankFailed = false;
-  bankSource = '題庫載入中…';
-  await sleep(Math.random() * 1500);
-  for (let i = 0; i < 5; i++) {
-    if (i > 0) {
-      bankSource = `重新連線中（第 ${i} 次）…`;
-      await sleep(1000 * i + Math.random() * 2000);
-    }
-    try {
-      const d = await fetchJSON(SCRIPT_URL, {}, 10000);
-      const qs = (d.questions || []).filter(validQ);
-      if (!qs.length) {
-        throw new Error('empty');
-      }
-      bank = qs;
-      bankSource = `雲端題庫（${qs.length} 題）`;
-      bankReady = true;
-      layoutAll();
-      return;
-    } catch (e) {
-      /* 重試 */
-    }
-  }
-  bankFailed = true;
-  bankSource = '題庫連線失敗，請重新連線';
-  layoutAll();
 }
 
 // =========================================================
@@ -287,7 +267,7 @@ function computeStart(b) {
   S.inW = Math.min(width * 0.88, b * 12);
   S.inH = b * 2.1;
   S.inY = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < inputs.length; i++) {
     S.inY.push(y);
     y += S.inH + b * 0.4;
   }
@@ -347,11 +327,10 @@ function drawStart() {
   }
 
   const bw = Math.min(width * 0.8, S.b * 8);
-  if (bankFailed) {
-    button('重新連線', cx - bw / 2, oy + S.btnY, bw, S.btnH, loadBank, { bg: '#2563eb', size: S.b * 1.05 });
-  } else {
-    button(bankReady ? '開始切割' : '載入中…', cx - bw / 2, oy + S.btnY, bw, S.btnH, startGame, { size: S.b * 1.05 });
-  }
+  button(starting ? '連線中…' : '開始切割', cx - bw / 2, oy + S.btnY, bw, S.btnH, startGame, {
+    size: S.b * 1.05,
+    bg: starting ? '#475569' : null,
+  });
   const sw = Math.min(width * 0.6, S.b * 6);
   button(
     soundOn ? '音效：開' : '音效：關',
@@ -371,8 +350,28 @@ function warn(msg) {
   warnT = millis();
 }
 
-function startGame() {
-  if (!bankReady) {
+// 向雲端索取題目（需要班級＋開放碼）
+async function fetchQuestions(cls, accessCode) {
+  const url = `${SCRIPT_URL}?cls=${encodeURIComponent(cls)}&code=${encodeURIComponent(accessCode)}&n=${QUESTION_COUNT}`;
+  await sleep(Math.random() * 1200); // 錯開全班同時連線
+  for (let i = 0; i < 4; i++) {
+    if (i > 0) {
+      await sleep(1000 * i + Math.random() * 1500);
+    }
+    try {
+      const d = await fetchJSON(url, {}, 12000);
+      if (d && (d.ok || d.error === 'code' || d.error === 'empty')) {
+        return d;
+      }
+    } catch (e) {
+      /* 重試 */
+    }
+  }
+  return { ok: false, error: 'net' };
+}
+
+async function startGame() {
+  if (!bankReady || starting) {
     return;
   }
   const cls = inputs[0].value().trim();
@@ -387,16 +386,30 @@ function startGame() {
   if (!name) {
     return warn('請輸入姓名');
   }
+  initAudio();
+  let pool = bank;
+  if (SCRIPT_URL) {
+    const accessCode = inputs[3].value().trim();
+    if (!accessCode) {
+      return warn('請輸入老師公布的開放碼');
+    }
+    starting = true;
+    const d = await fetchQuestions(cls, accessCode);
+    starting = false;
+    if (!d.ok) {
+      return warn(d.error === 'code' ? '班級或開放碼不正確' : d.error === 'empty' ? '題庫沒有可用的題目' : '連線失敗，請再按一次');
+    }
+    token = d.token;
+    pool = d.questions.filter(validQ);
+  }
   student = { cls, seat: parseInt(seatStr, 10), name };
-
   inputs.forEach((el) => {
     el.elt.blur();
     el.hide();
   });
-  initAudio();
   enableGyro();
 
-  const picked = shuffle(bank).slice(0, Math.min(QUESTION_COUNT, bank.length));
+  const picked = shuffle(pool).slice(0, Math.min(QUESTION_COUNT, pool.length));
   quiz = picked.map((q) => {
     const options = shuffle([
       { text: String(q.a), isCorrect: true },
@@ -412,6 +425,7 @@ function startGame() {
   shots = 0;
   hits = 0;
   results = [];
+  upload = '';
   particles = [];
   floaters = [];
   attemptId = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -795,16 +809,16 @@ function plateArt(label, bg = '#1f3a5f', fg = '#ffffff', border = '#c9a227') {
   };
 }
 // 工作區標示牌：圖示＋名稱
-function signArt(name, tint, icon) {
+function signArt(name, band, icon) {
   return (g, W, H) => {
     g.fillStyle = '#ffffff';
     rr(g, 0, 0, W, H, 8);
     g.fill();
-    g.fillStyle = tint;
+    g.fillStyle = band;
     rr(g, 0, 0, W, H * 0.16, 8);
     g.fill();
     g.fillRect(0, H * 0.08, W, H * 0.08);
-    g.strokeStyle = tint;
+    g.strokeStyle = band;
     g.lineWidth = 3;
     rr(g, 1.5, 1.5, W - 3, H - 3, 8);
     g.stroke();
@@ -2068,7 +2082,11 @@ function placeTargets(reset) {
   const fw = width * 0.96,
     fx = width * 0.02,
     fh = L.fieldBot - L.fieldTop;
-  const cols = width > height * 2 && n > 2 ? n : Math.min(2, n);
+  // 版面：很寬的螢幕排一列；直式手機只有兩個選項時上下排，讓字有空間；其他排成兩欄
+  let cols = width > height * 2 && n > 2 ? n : Math.min(2, n);
+  if (n === 2 && width < height) {
+    cols = 1;
+  }
   const rows = Math.ceil(n / cols);
   const cw = fw / cols,
     ch = fh / rows;
@@ -2096,7 +2114,9 @@ function placeTargets(reset) {
 
   const k = BOARD_Z / L.f; // 螢幕尺寸 → 世界尺寸
   targets.forEach((t, i) => {
-    const sx = fx + ((i % cols) + 0.5) * cw,
+    const rowStart = Math.floor(i / cols) * cols;
+    const inRow = Math.min(cols, n - rowStart); // 最後一列不滿時置中
+    const sx = fx + ((i % cols) + 0.5 + (cols - inRow) / 2) * cw,
       sy = L.fieldTop + (Math.floor(i / cols) + 0.5) * ch;
     t.wx = (sx - L.cx) * k;
     t.wy = -(sy - L.cy) * k;
@@ -2821,13 +2841,13 @@ async function uploadScore() {
     upload = 'none';
     return;
   }
-  const token = attemptId;
-  if (upload === 'sending' && uploadToken === token) {
+  const tk = attemptId;
+  if (upload === 'sending' && uploadToken === tk) {
     return;
   }
-  uploadToken = token;
+  uploadToken = tk;
   const setUp = (v) => {
-    if (uploadToken === token) {
+    if (uploadToken === tk) {
       upload = v;
     }
   };
@@ -2835,6 +2855,7 @@ async function uploadScore() {
   history = null;
   const payload = JSON.stringify({
     id: attemptId,
+    token,
     cls: student.cls,
     seat: student.seat,
     name: student.name,
@@ -2855,8 +2876,12 @@ async function uploadScore() {
     }
     try {
       const d = await fetchJSON(SCRIPT_URL, { method: 'POST', body: payload }, 20000);
+      if (d && (d.error === 'expired' || d.error === 'code')) {
+        setUp('expired');
+        return;
+      }
       if (d && d.ok) {
-        if (uploadToken === token && d.count) {
+        if (uploadToken === tk && d.count) {
           history = { count: d.count, best: d.best };
         }
         setUp('ok');
@@ -2881,6 +2906,7 @@ function uploadText() {
     {
       none: ['未設定雲端，請截圖繳交', '#94a3b8'],
       sending: ['成績上傳中，請稍候…', '#fde047'],
+      expired: ['✗ 作答時間超過老師規定的上限，成績未記錄', '#f87171'],
       ok: [history ? `✓ 已上傳・第 ${history.count} 次練習・最高 ${history.best} 分` : '✓ 成績已上傳', '#4ade80'],
       maybe: ['成績已送出，建議截圖備查', '#a3e635'],
       fail: ['✗ 上傳失敗，請重新上傳或截圖', '#f87171'],
